@@ -1,42 +1,104 @@
-// Catalogue is a Go (GOPATH-era) service, built from the Dockerfiles in this repo.
-// This pipeline builds & pushes BOTH the catalogue app image and the catalogue-db image
-// (its Dockerfile also lives here), replacing the old standalone catalogue-dockerbuild
-// and catalogue-db-dockerbuild jobs with version-controlled pipeline code.
+// Catalogue (Go) — builds & pushes the catalogue app image AND the catalogue-db image using
+// ROOTLESS BUILDKIT on an ephemeral Kubernetes agent: no Docker daemon, no privileged pod.
+// The Go build happens INSIDE the Dockerfiles, so the agent needs no Go/language toolchain — just
+// BuildKit. The agent pod is defined inline here (this repo owns its build), not in mogambo-platform.
 pipeline {
-  agent any
+  agent {
+    kubernetes {
+      // One buildkit container (the proven rootless config). The Jenkins k8s plugin adds the
+      // jnlp container automatically; the workspace (checked-out code) is shared between them.
+      yaml '''
+apiVersion: v1
+kind: Pod
+spec:
+  containers:
+    - name: buildkit
+      image: moby/buildkit:v0.18.2-rootless
+      command: ["sleep"]
+      args: ["infinity"]
+      env:
+        - name: BUILDKITD_FLAGS
+          value: --oci-worker-no-process-sandbox
+      securityContext:
+        seccompProfile:
+          type: Unconfined
+        appArmorProfile:
+          type: Unconfined
+        runAsUser: 1000
+        runAsGroup: 1000
+'''
+    }
+  }
+
   triggers { pollSCM('H/2 * * * *') }
 
   environment {
-    REGISTRY       = 'https://index.docker.io/v1/'
     DOCKERHUB_CRED = 'bb835d88-f2f7-402f-a964-a492f5cd7cbf'
-    IMAGE_APP      = 'andriohanania/catalogue'
-    IMAGE_DB       = 'andriohanania/catalogue-db'
+    IMAGE_APP      = 'docker.io/andriohanania/catalogue'
+    IMAGE_DB       = 'docker.io/andriohanania/catalogue-db'
   }
 
   stages {
-    stage('docker build & push') {
-      // Build only from version branches: 1.0, 2.2, ...  (no 'master' anymore)
+    stage('build') {
+      // Build only from version branches: 1.0, 2.2, ... (never master)
       when { branch pattern: '\\d+\\.\\d+', comparator: 'REGEXP' }
-      steps {
-        script {
-          // version from the VERSION file (keep its major.minor == the branch name, e.g. branch 1.0 -> 1.0.x)
-          def ver = readFile('VERSION').trim()
-          def tag = "${ver}-${env.BUILD_NUMBER}"   // e.g. 1.0.0-7  (immutable, branch-scoped)
-          docker.withRegistry(env.REGISTRY, env.DOCKERHUB_CRED) {
-            // app image
-            def app = docker.build("${env.IMAGE_APP}:${tag}", "-f docker/catalogue/Dockerfile .")
-            app.push()           // the only tag we push now — no moving ':latest'
-            // db image (folds in the old catalogue-db-dockerbuild job)
-            def db = docker.build("${env.IMAGE_DB}:${tag}", "-f docker/catalogue-db/Dockerfile .")
-            db.push()
+      stages {
+
+        stage('Prepare') {
+          steps {
+            script {
+              // version from the VERSION file; tag = <version>-<build#> (immutable)
+              env.TAG = readFile('VERSION').trim() + "-${env.BUILD_NUMBER}"
+            }
+            echo "Building ${env.IMAGE_APP}:${env.TAG} and ${env.IMAGE_DB}:${env.TAG}"
+            // Write a docker auth config for BuildKit from the Jenkins credential (never in git).
+            container('buildkit') {
+              withCredentials([usernamePassword(credentialsId: "${DOCKERHUB_CRED}", usernameVariable: 'DH_USER', passwordVariable: 'DH_PASS')]) {
+                sh '''
+                  mkdir -p /tmp/.docker
+                  AUTH=$(printf '%s:%s' "$DH_USER" "$DH_PASS" | base64 | tr -d '\\n')
+                  printf '{"auths":{"https://index.docker.io/v1/":{"auth":"%s"}}}' "$AUTH" > /tmp/.docker/config.json
+                '''
+              }
+            }
           }
-          echo "Pushed ${env.IMAGE_APP}:${tag} and ${env.IMAGE_DB}:${tag}"
+        }
+
+        stage('App image') {
+          steps {
+            container('buildkit') {
+              sh '''
+                export DOCKER_CONFIG=/tmp/.docker
+                buildctl-daemonless.sh build \
+                  --frontend dockerfile.v0 \
+                  --local context=. \
+                  --local dockerfile=docker/catalogue \
+                  --output type=image,name=$IMAGE_APP:$TAG,push=true
+              '''
+            }
+          }
+        }
+
+        stage('DB image') {
+          steps {
+            container('buildkit') {
+              sh '''
+                export DOCKER_CONFIG=/tmp/.docker
+                buildctl-daemonless.sh build \
+                  --frontend dockerfile.v0 \
+                  --local context=. \
+                  --local dockerfile=docker/catalogue-db \
+                  --output type=image,name=$IMAGE_DB:$TAG,push=true
+              '''
+            }
+          }
         }
       }
     }
   }
 
   post {
+    success { echo "Pushed ${env.IMAGE_APP}:${env.TAG} and ${env.IMAGE_DB}:${env.TAG}" }
     failure { echo 'Catalogue build failed - check the stage log.' }
   }
 }
