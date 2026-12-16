@@ -73,6 +73,8 @@ spec:
                   --frontend dockerfile.v0 \
                   --local context=. \
                   --local dockerfile=docker/catalogue \
+                  --import-cache type=registry,ref=$IMAGE_APP:buildcache \
+                  --export-cache type=registry,ref=$IMAGE_APP:buildcache,mode=max \
                   --output type=image,name=$IMAGE_APP:$TAG,push=true
               '''
             }
@@ -88,6 +90,8 @@ spec:
                   --frontend dockerfile.v0 \
                   --local context=. \
                   --local dockerfile=docker/catalogue-db \
+                  --import-cache type=registry,ref=$IMAGE_DB:buildcache \
+                  --export-cache type=registry,ref=$IMAGE_DB:buildcache,mode=max \
                   --output type=image,name=$IMAGE_DB:$TAG,push=true
               '''
             }
