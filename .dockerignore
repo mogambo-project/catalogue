@@ -1,0 +1,10 @@
+# Keep the Docker build context deterministic across checkouts so BuildKit's layer cache actually
+# hits. The build is: COPY . -> `gvt restore` -> `go build`. .git changes on every fresh Jenkins
+# checkout, which changes the COPY layer's content hash and invalidates everything downstream —
+# forcing the slow/flaky `gvt restore` to re-fetch all deps on every build. Excluding it (and other
+# non-source files the Go build never reads) makes COPY stable, so gvt restore caches.
+.git
+.gitignore
+.dockerignore
+Jenkinsfile
+*.md
