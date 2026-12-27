@@ -3,3 +3,6 @@ __pycache__/
 vendor/**
 !vendor/manifest
 coverage.out
+
+# JetBrains IDE settings — local to each machine, never part of the repo.
+.idea/
